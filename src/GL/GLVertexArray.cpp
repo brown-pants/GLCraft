@@ -19,7 +19,6 @@ void GLVertexArray::setEBO(GLElementBuffer& ebo)
 	this->bind();
 	ebo.bind();
 	this->unbind();
-	ebo.unbind();
 }
 
 void GLVertexArray::bind() const

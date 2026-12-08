@@ -5,30 +5,25 @@
 
 static bool is_cursor_disabled = false;
 
-void Controller::KeyListen(GLFWwindow *window)
+int Controller::KeyListen(GLFWwindow *window)
 {
     int moveDir = 0;
-    if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) 
+    if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
     {
         moveDir = moveDir | Player::Front;
     }
-    if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) 
+    if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
     {
         moveDir = moveDir | Player::Back;
     }
-    if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) 
+    if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
     {
         moveDir = moveDir | Player::Left;
     }
-    if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS) 
+    if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
     {
         moveDir = moveDir | Player::Right;
     }
-    if(moveDir)
-    {
-        Player::GetInstance().move(moveDir);
-    }
-
     if (glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS)
     {
         if (is_cursor_disabled)
@@ -38,39 +33,7 @@ void Controller::KeyListen(GLFWwindow *window)
         }
     }
 
-    static bool jumping = false;
-    if (Player::GetInstance().getInfo().landing)
-    {
-        jumping = false;
-    }
-    if (Player::GetInstance().isSwim() && !jumping && (!Player::GetInstance().getInfo().landing || Player::GetInstance().isDive()))
-    {
-        if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS)
-        {
-            Player::GetInstance().getInfo().dropSpeed = -0.05f;
-        }
-        else
-        {
-            Player::GetInstance().getInfo().dropSpeed = 0.05f;
-        }
-    }
-    else if (Player::GetInstance().getInfo().landing || Player::GetInstance().getInfo().multipleJump)
-    {
-        static bool spaceRelease = true;
-        if (spaceRelease && glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) 
-        {
-            Player::GetInstance().jump();
-            if (!Player::GetInstance().getInfo().multipleJump)
-            {
-                jumping = true;
-            }
-            spaceRelease = false;
-        }
-        else if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_RELEASE) 
-        {
-            spaceRelease = true;
-        }
-    }
+    return moveDir;
 }
 
 static bool firstMouse = true;
@@ -125,7 +88,7 @@ void Controller::MousePress(int button, int action)
 {
     ImGuiIO& io = ImGui::GetIO();
     io.AddMouseButtonEvent(button, action == GLFW_PRESS);
-    if (io.WantCaptureMouse) 
+    if (io.WantCaptureMouse)
     {
         return;
     }
@@ -161,6 +124,9 @@ void Controller::WindowResize(int width, int height)
 
 void Controller::scrollWheel(double xpos, double ypos)
 {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMouseWheelEvent(static_cast<float>(xpos), static_cast<float>(ypos));
+    if (io.WantCaptureMouse || ypos == 0) return;
     if (ypos > 0)
     {
         curBlock += 1;
@@ -181,7 +147,7 @@ void Controller::scrollWheel(double xpos, double ypos)
 
 std::string Controller::getCurBlock()
 {
-    static std::string blockNames[] = 
+    static std::string blockNames[] =
     {
         "Air",
         "Water",

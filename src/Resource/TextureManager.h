@@ -6,7 +6,7 @@
 class TextureManager
 {
 public:
-    enum TexureName 
+    enum TexureName
     {
         ClayBlock = 0,
         GrassBlockSide,
@@ -32,13 +32,16 @@ public:
     GLTexture2D& getLoadingTexture() { return tex_loading; }
     GLTexture2D& getWaterMap() { return water_map; }
 
+    int getWaterFrameCount() const { return waterFrameCount; }
+
     const uint32_t tex2d_pxsize = 16;   //textures pixmap : 16 * 16
     const uint32_t tex2d_count = 13;     //textures count
-    
+
 private:
     GLTexture2D tex2d;
     GLTexture2D tex_sun, tex_moon, tex_loading;
     GLTexture2D water_map;
+    int waterFrameCount = 1;
 
     TextureManager();
     struct TexData

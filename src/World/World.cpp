@@ -1,398 +1,383 @@
 #include "World.h"
+#include "../Application/Application.h"
 #include "../Render/Renderer.h"
 #include "../Player/Player.h"
-#include "../Application/Application.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <utility>
 
-#define CHUNK_LOAD_DISTANCE 250
-#define CHUNK_DELETE_DISTANCE 300
+namespace {
+constexpr int loadDistance = 250;
+constexpr int unloadDistance = 300;
+constexpr std::size_t maxJobs = 6;
+constexpr int maxResultsPerFrame = 4;
+constexpr int maxUnloadsPerFrame = 8;
+constexpr int waterCellsPerTick = 24;
+const std::array<ChunkCoord, 4> offsets = {{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+const std::array<Chunk::Side, 4> opposite = {{Chunk::Right, Chunk::Left, Chunk::Front, Chunk::Back}};
+using Clock = std::chrono::steady_clock;
+
+float milliseconds(Clock::time_point begin)
+{
+    return std::chrono::duration<float, std::milli>(Clock::now() - begin).count();
+}
+
+ChunkCoord neighbor(ChunkCoord coord, int side)
+{
+    return {coord.x + offsets[side].x, coord.z + offsets[side].z};
+}
+
+std::int64_t distanceSquared(ChunkCoord lhs, ChunkCoord rhs)
+{
+    const auto x = (static_cast<std::int64_t>(lhs.x) - rhs.x) * CHUNK_X;
+    const auto z = (static_cast<std::int64_t>(lhs.z) - rhs.z) * CHUNK_Z;
+    return x * x + z * z;
+}
+
+bool solid(int type)
+{
+    return type != -1 && type != Air && type != Water;
+}
+}
 
 World* World::RunningWorld = nullptr;
 
-void World::loadChunk(const glm::vec3 &position)
+World::World() { RunningWorld = this; }
+
+World::~World()
 {
-    glm::vec3 leftChunkPos = position - glm::vec3(CHUNK_X, 0, 0);
-    glm::vec3 rightChunkPos = position + glm::vec3(CHUNK_X, 0, 0);
-    glm::vec3 frontChunkPos = position + glm::vec3(0, 0, CHUNK_Z);
-    glm::vec3 backChunkPos = position - glm::vec3(0, 0, CHUNK_Z);
-
-    Chunk* leftChunk = getChunk(leftChunkPos);
-    Chunk* rightChunk = getChunk(rightChunkPos);
-    Chunk* frontChunk = getChunk(frontChunkPos);
-    Chunk* backChunk = getChunk(backChunkPos);
-
-    Chunk *chunk = new Chunk(position, leftChunk, rightChunk, frontChunk, backChunk);
-    chunks.push_back(chunk);
-    edgeChunks.push_back(chunk);
+    stop();
+    RunningWorld = nullptr;
 }
 
-void World::updateRenderMeshes()
+void World::init(glm::vec3 playerPos, float angle, std::deque<glm::ivec3> water)
 {
-    std::unique_lock<std::mutex> lock(mtx, std::defer_lock);
-    if (isUpdateRenderMeshes && lock.try_lock())
-    {
-        Renderer::GetInstance().updateSquares(block_vOffsets, block_matrices);
-        Renderer::GetInstance().updateWater(water_matrices);
-        isUpdateRenderMeshes = false;
-    }
-}
-
-bool World::digTest(const glm::vec3& pos)
-{
-    int chunkX = floor(pos.x / CHUNK_X) * CHUNK_X;
-    int chunkZ = floor(pos.z / CHUNK_Z) * CHUNK_Z;
-    Chunk* chunk = getChunk(glm::vec3(chunkX, 0.0f, chunkZ));
-    if (chunk != nullptr)
-    {
-        int blockX = (int)floor(pos.x) % CHUNK_X;
-        int blockZ = (int)floor(pos.z) % CHUNK_Z;
-        int blockY = (int)pos.y;
-        if (blockX < 0)
-        {
-            blockX += CHUNK_X;
-        }
-        if (blockZ < 0)
-        {
-            blockZ += CHUNK_Z;
-        }
-        std::lock_guard<std::mutex> guard(mtx);
-        if (chunk->dig(blockY, blockX, blockZ))
-        {
-            updateMeshes();
-            return true;
-        }
-    }
-    return false;
-}
-
-bool World::putTest(const glm::vec3& pos, const glm::vec3& dir, Block_Type block_type)
-{
-    if (touchTest(pos))
-    {
-        glm::vec3 putPos = pos - dir;
-        int chunkX = floor(putPos.x / CHUNK_X) * CHUNK_X;
-        int chunkZ = floor(putPos.z / CHUNK_Z) * CHUNK_Z;
-        Chunk* chunk = getChunk(glm::vec3(chunkX, 0.0f, chunkZ));
-        if (chunk != nullptr)
-        {
-            int blockX = (int)floor(putPos.x) % CHUNK_X;
-            int blockZ = (int)floor(putPos.z) % CHUNK_Z;
-            int blockY = (int)putPos.y;
-            if (blockX < 0)
-            {
-                blockX += CHUNK_X;
-            }
-            if (blockZ < 0)
-            {
-                blockZ += CHUNK_Z;
-            }
-            std::lock_guard<std::mutex> guard(mtx);
-            if (chunk->put(blockY, blockX, blockZ, block_type))
-            {
-                updateMeshes();
-            }
-        }
-        return true;
-    }
-    return false;
-}
-
-bool World::touchTest(const glm::vec3& pos)
-{
-    int type = getBlockFromPosition(pos);
-    if (type != -1 && type != Air && type != Water)
-    {
-        return true;
-        
-    }
-    return false;
-}
-
-bool World::physicalTest(const glm::vec3 pos, float height)
-{
-    int chunkX = floor(pos.x / CHUNK_X) * CHUNK_X;
-    int chunkZ = floor(pos.z / CHUNK_Z) * CHUNK_Z;
-    Chunk* chunk = getChunk(glm::vec3(chunkX, 0.0f, chunkZ));
-    if (chunk != nullptr)
-    {
-        int blockX = (int)floor(pos.x) % CHUNK_X;
-        int blockZ = (int)floor(pos.z) % CHUNK_Z;
-        float blockY = pos.y;
-        if (blockX < 0)
-        {
-            blockX += CHUNK_X;
-        }
-        if (blockZ < 0)
-        {
-            blockZ += CHUNK_Z;
-        }
-        for (float i = 0.0f; i <= height; i += 0.1f)
-        {
-            int type = chunk->getBlockType(blockY + i, blockX, blockZ);
-            if (type != -1 && type != Air && type != Water)
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-    return true;
-}
-
-void World::updatePlanet()
-{
-    float a = 1.5f / Application::GetFps();
-    sunRotateAngle += a * 100.0f / Application::GetFps();
-    if (sunRotateAngle >= 360.0f)
-    {
-        sunRotateAngle = 0.0f;
-    }
-}
-
-glm::vec3 World::getSkyColor() const
-{
-    float h = getSunPosition().y;
-    if (h < 0) return glm::vec3(0.0f);
-    else return glm::vec3(0.5f / 100.0f * h, 0.8f / 100.0f * h, 1.0f / 100.0f * h);
-}
-
-void World::updateMeshes()
-{ 
-    block_vOffsets.clear();
-    block_matrices.clear();
-    water_matrices.clear();
-    for(auto chunk : chunks)
-    {
-        const std::vector<float> &chunk_block_vOffsets = chunk->getVOffsets();
-        const std::vector<glm::mat4>& chunk_block_matrices = chunk->getMatrices();
-        const std::vector<glm::mat4>& chunk_water_matrices = chunk->getWaterMatrices();
-        
-        block_vOffsets.insert(block_vOffsets.end(), chunk_block_vOffsets.begin(), chunk_block_vOffsets.end());
-        block_matrices.insert(block_matrices.end(), chunk_block_matrices.begin(), chunk_block_matrices.end());
-        water_matrices.insert(water_matrices.end(), chunk_water_matrices.begin(), chunk_water_matrices.end());
-    }
-    isUpdateRenderMeshes = true;
-}
-
-World::World() 
-    : m_running(true), isUpdateRenderMeshes(false)
-{
-    RunningWorld = this;
-}
-
-void World::init(const glm::vec3& playerPos, float sunAngle, const std::vector<std::queue<glm::vec3>> &flowingWater)
-{
-    float x = floor(playerPos.x / CHUNK_X) * CHUNK_X;
-    float z = floor(playerPos.z / CHUNK_Z) * CHUNK_Z;
-    sunRotateAngle = sunAngle;
-    m_flowingWater = flowingWater;
-    loadChunk(glm::vec3(x, 0, z));
-    update();
-    th_loadWorld = new std::thread([this]() {
-        while (m_running)
-        {
-            this->update();
-        }
-        });
+    sunRotateAngle = std::fmod(angle + 360.0f, 360.0f);
+    flowingWater = std::move(water);
+    const glm::ivec3 cell(glm::floor(playerPos));
+    spawnCenter = ChunkCoord::fromBlock(cell.x, cell.z);
+    worker = std::thread(&World::work, this);
 }
 
 void World::stop()
 {
-    m_running = false;
-}
-
-World::~World()
-{
-    th_loadWorld->join();
-    delete th_loadWorld;
-}
-
-void World::update()
-{
-    bool isUpdateMeshes = false;
-    const glm::vec3 &playerPos = Player::GetInstance().getInfo().position;
-    for(auto it = edgeChunks.begin(); it != edgeChunks.end(); )
     {
-        if (!m_running)
+        std::lock_guard<std::mutex> lock(mutex);
+        stopping = true;
+        jobs.clear();
+    }
+    wake.notify_one();
+    if (worker.joinable()) worker.join();
+}
+
+bool World::ready() const
+{
+    const auto it = chunks.find(spawnCenter);
+    return it != chunks.end() && it->second.uploadedRevision != 0;
+}
+
+void World::stream(const glm::vec3& position)
+{
+    const glm::ivec3 cell(glm::floor(position));
+    const auto center = ChunkCoord::fromBlock(cell.x, cell.z);
+    if (!streamCenter || *streamCenter != center)
+        refreshTargets(center);
+
+    for (int i = 0; i < maxUnloadsPerFrame && !unloadTargets.empty(); ++i)
+    {
+        const auto coord = unloadTargets.front();
+        unloadTargets.pop_front();
+        chunks.erase(coord);
+        dirty.erase(coord);
+        invalidateNeighbors(coord);
+        Renderer::GetInstance().removeChunk(coord);
+    }
+    uploadMs = 0;
+    applyResults();
+    schedule();
+}
+
+void World::refreshTargets(ChunkCoord center)
+{
+    streamCenter = center;
+    std::vector<ChunkCoord> targets;
+    constexpr int radius = loadDistance / CHUNK_X;
+    for (int z = -radius; z <= radius; ++z)
+    {
+        for (int x = -radius; x <= radius; ++x)
         {
-            break;
+            const ChunkCoord coord{center.x + x, center.z + z};
+            if (distanceSquared(coord, center) <= loadDistance * loadDistance &&
+                chunks.find(coord) == chunks.end() && generating.find(coord) == generating.end())
+                targets.push_back(coord);
         }
-        Chunk *edgeChunk = *it;
-        glm::vec3 chunkPos = edgeChunk->getPosition();
+    }
+    std::stable_sort(targets.begin(), targets.end(), [center](auto lhs, auto rhs) {
+        return distanceSquared(lhs, center) < distanceSquared(rhs, center);
+    });
+    loadTargets.assign(targets.begin(), targets.end());
+    unloadTargets.clear();
+    for (const auto& entry : chunks)
+        if (distanceSquared(entry.first, center) > unloadDistance * unloadDistance)
+            unloadTargets.push_back(entry.first);
+}
 
-        glm::vec3 leftChunkPos = chunkPos - glm::vec3(CHUNK_X, 0, 0);
-        glm::vec3 rightChunkPos = chunkPos + glm::vec3(CHUNK_X, 0, 0);
-        glm::vec3 frontChunkPos = chunkPos + glm::vec3(0, 0, CHUNK_Z);
-        glm::vec3 backChunkPos = chunkPos - glm::vec3(0, 0, CHUNK_Z);
+void World::invalidate(ChunkCoord coord)
+{
+    const auto it = chunks.find(coord);
+    if (it == chunks.end()) return;
+    it->second.revision = ++nextRevision;
+    dirty.insert(coord);
+}
 
-        Chunk *leftChunk = edgeChunk->getLeftChunk();
-        Chunk *rightChunk = edgeChunk->getRightChunk();
-        Chunk *frontChunk = edgeChunk->getFrontChunk();
-        Chunk *backChunk = edgeChunk->getBackChunk();
+void World::invalidateNeighbors(ChunkCoord coord)
+{
+    for (int side = 0; side < 4; ++side)
+        invalidate(neighbor(coord, side));
+}
 
-        float distance = glm::length(glm::vec2(playerPos.x - chunkPos.x, playerPos.z - chunkPos.z));
-
-        if(distance < CHUNK_LOAD_DISTANCE)
+void World::applyResults()
+{
+    for (int i = 0; i < maxResultsPerFrame; ++i)
+    {
+        Result result;
         {
-            if(leftChunk == nullptr)
-            {
-                loadChunk(leftChunkPos);
-            }
-            if(rightChunk == nullptr)
-            {
-                loadChunk(rightChunkPos);
-            }
-            if(frontChunk == nullptr)
-            {
-                loadChunk(frontChunkPos);
-            }
-            if(backChunk == nullptr)
-            {
-                loadChunk(backChunkPos);
-            }
-            it = edgeChunks.erase(it);
-            isUpdateMeshes = true;
+            std::lock_guard<std::mutex> lock(mutex);
+            if (results.empty()) break;
+            result = std::move(results.front());
+            results.pop_front();
         }
-        else if(distance > CHUNK_DELETE_DISTANCE)
+        --outstanding;
+        if (result.chunk)
         {
-            if(leftChunk != nullptr && std::find(edgeChunks.begin(), edgeChunks.end(), leftChunk) == edgeChunks.end())
-            {
-                edgeChunks.push_back(leftChunk);
-            }
-            if(rightChunk != nullptr && std::find(edgeChunks.begin(), edgeChunks.end(), rightChunk) == edgeChunks.end())
-            {
-                edgeChunks.push_back(rightChunk);
-            }
-            if(frontChunk != nullptr && std::find(edgeChunks.begin(), edgeChunks.end(), frontChunk) == edgeChunks.end())
-            {
-                edgeChunks.push_back(frontChunk);
-            }
-            if(backChunk != nullptr && std::find(edgeChunks.begin(), edgeChunks.end(), backChunk) == edgeChunks.end())
-            {
-                edgeChunks.push_back(backChunk);
-            }
-            auto iter = std::find(chunks.begin(), chunks.end(), edgeChunk);
-    
-            chunks.erase(iter);
-            it = edgeChunks.erase(it);
-            delete edgeChunk;
+            lastGenerationMs = result.elapsedMs;
+            generating.erase(result.coord);
+            if (distanceSquared(result.coord, *streamCenter) > unloadDistance * unloadDistance) continue;
+            Region& region = chunks[result.coord];
+            region.chunk = std::move(result.chunk);
+            invalidate(result.coord);
+            invalidateNeighbors(result.coord);
         }
         else
         {
-            it ++;
+            lastMeshMs = result.elapsedMs;
+            const auto it = chunks.find(result.coord);
+            if (it == chunks.end()) continue;
+            Region& region = it->second;
+            // A reloaded region may already own a newer job for the same coordinates.
+            if (region.meshJobRevision != result.revision) continue;
+            region.meshing = false;
+            if (region.revision != result.revision) continue;
+            const auto begin = Clock::now();
+            Renderer::GetInstance().updateChunk(result.coord, result.mesh);
+            uploadMs += milliseconds(begin);
+            region.uploadedRevision = result.revision;
         }
-    }
-
-    if (isUpdateMeshes)
-    {
-        std::lock_guard<std::mutex> guard(mtx);
-        updateMeshes();
     }
 }
 
-Chunk *World::getChunk(const glm::vec3 &position)
+void World::schedule()
 {
-    for(auto chunk : chunks)
+    while (outstanding < maxJobs)
     {
-        if(chunk->getPosition() == position)
+        auto selected = dirty.end();
+        std::int64_t bestDistance = unloadDistance * unloadDistance + 1;
+        for (auto it = dirty.begin(); it != dirty.end(); ++it)
         {
-            return chunk;
+            const Region& region = chunks.at(*it);
+            if (region.meshing) continue;
+            const auto distance = distanceSquared(*it, *streamCenter);
+            if (distance < bestDistance)
+            {
+                selected = it;
+                bestDistance = distance;
+            }
+        }
+        Job job;
+        if (selected != dirty.end())
+        {
+            job.coord = *selected;
+            dirty.erase(selected);
+            Region& region = chunks.at(job.coord);
+            job.revision = region.revision;
+            job.chunk = std::make_unique<Chunk>(*region.chunk);
+            job.borders = std::make_unique<Chunk::Borders>();
+            for (int side = 0; side < 4; ++side)
+            {
+                const auto it = chunks.find(neighbor(job.coord, side));
+                if (it != chunks.end())
+                    (*job.borders)[side] = it->second.chunk->border(opposite[side]);
+            }
+            region.meshing = true;
+            region.meshJobRevision = job.revision;
+        }
+        else if (!loadTargets.empty())
+        {
+            job.coord = loadTargets.front();
+            loadTargets.pop_front();
+            generating.insert(job.coord);
+            job.edits = Application::GetApp()->chunkEdits(job.coord);
+        }
+        else break;
+
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (job.chunk) jobs.push_front(std::move(job));
+            else jobs.push_back(std::move(job));
+        }
+        ++outstanding;
+        wake.notify_one();
+    }
+}
+
+void World::work()
+{
+    for (;;)
+    {
+        Job job;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            wake.wait(lock, [this] { return stopping || !jobs.empty(); });
+            if (stopping) return;
+            job = std::move(jobs.front());
+            jobs.pop_front();
+        }
+        Result result;
+        result.coord = job.coord;
+        result.revision = job.revision;
+        const auto begin = Clock::now();
+        if (job.chunk)
+            result.mesh = job.chunk->buildMesh(*job.borders);
+        else
+        {
+            result.chunk = std::make_unique<Chunk>(job.coord);
+            result.chunk->generate(job.edits);
+        }
+        result.elapsedMs = milliseconds(begin);
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!stopping) results.push_back(std::move(result));
+    }
+}
+
+int World::getBlock(glm::ivec3 cell) const
+{
+    if (cell.y < 0 || cell.y >= CHUNK_Y) return Air;
+    const auto coord = ChunkCoord::fromBlock(cell.x, cell.z);
+    const auto it = chunks.find(coord);
+    if (it == chunks.end()) return -1;
+    const auto local = cell - coord.origin();
+    return it->second.chunk->get(local.x, local.y, local.z);
+}
+
+bool World::setBlock(glm::ivec3 cell, Block_Type type)
+{
+    if (cell.y < 0 || cell.y >= CHUNK_Y) return false;
+    const auto coord = ChunkCoord::fromBlock(cell.x, cell.z);
+    const auto it = chunks.find(coord);
+    if (it == chunks.end()) return false;
+    const auto local = cell - coord.origin();
+    auto& chunk = *it->second.chunk;
+    if (chunk.get(local.x, local.y, local.z) == type) return false;
+    chunk.set(local.x, local.y, local.z, type);
+    Application::GetApp()->changeBlock(coord, local, type);
+    invalidate(coord);
+    if (local.x == 0) invalidate(neighbor(coord, Chunk::Left));
+    if (local.x == CHUNK_X - 1) invalidate(neighbor(coord, Chunk::Right));
+    if (local.z == 0) invalidate(neighbor(coord, Chunk::Back));
+    if (local.z == CHUNK_Z - 1) invalidate(neighbor(coord, Chunk::Front));
+    return true;
+}
+
+bool World::dig(glm::ivec3 cell)
+{
+    if (!solid(getBlock(cell))) return false;
+    if (cell.y == SEA_HORIZON)
+    {
+        for (const auto& delta : offsets)
+        {
+            if (getBlock(cell + glm::ivec3(delta.x, 0, delta.z)) != Water) continue;
+            if (!setBlock(cell, Water)) return false;
+            flowingWater.push_back(cell);
+            return true;
         }
     }
-    return nullptr;
+    return setBlock(cell, Air);
+}
+
+bool World::put(glm::ivec3 cell, Block_Type type)
+{
+    const int previous = getBlock(cell);
+    if (previous != Air && previous != Water) return false;
+    const auto& info = Player::GetInstance().getInfo();
+    if (info.physical)
+    {
+        const glm::vec3 position = info.position;
+        const glm::vec3 start = position - glm::vec3(info.width, 0, info.width);
+        const glm::vec3 end = position + glm::vec3(info.width, info.height, info.width);
+        const glm::vec3 block(cell);
+        if (glm::all(glm::lessThan(start, block + 1.0f)) && glm::all(glm::greaterThan(end, block)))
+            return false;
+    }
+    return setBlock(cell, type);
+}
+
+bool World::physicalTest(glm::vec3 pos, float height) const
+{
+    const glm::ivec3 first(glm::floor(pos));
+    const auto coord = ChunkCoord::fromBlock(first.x, first.z);
+    const auto it = chunks.find(coord);
+    if (it == chunks.end()) return true;
+    const auto local = first - coord.origin();
+    const int top = static_cast<int>(std::floor(pos.y + height));
+    for (int y = first.y; y <= top; ++y)
+        if (solid(it->second.chunk->get(local.x, y, local.z))) return true;
+    return false;
 }
 
 void World::updateFlowWater()
 {
-    for (auto iter = m_flowingWater.begin(); iter != m_flowingWater.end(); )
+    const auto count = std::min(flowingWater.size(), static_cast<std::size_t>(waterCellsPerTick));
+    for (std::size_t i = 0; i < count; ++i)
     {
-        std::queue<glm::vec3> &que = *iter;
-        glm::vec3 waterPos = que.front();
-        que.pop();
-        glm::vec3 left = glm::vec3(waterPos.x - 1, waterPos.y, waterPos.z);
-        glm::vec3 right = glm::vec3(waterPos.x + 1, waterPos.y, waterPos.z);
-        glm::vec3 front = glm::vec3(waterPos.x, waterPos.y, waterPos.z + 1);
-        glm::vec3 back = glm::vec3(waterPos.x, waterPos.y, waterPos.z - 1);
-        if (setWater(left))
+        const glm::ivec3 cell = flowingWater.front();
+        flowingWater.pop_front();
+        const int current = getBlock(cell);
+        if (current != Water && current != -1) continue;
+        bool waitingForChunk = current == -1;
+        if (current == Water)
         {
-            que.push(left);
+            for (const auto& delta : offsets)
+            {
+                const glm::ivec3 next = cell + glm::ivec3(delta.x, 0, delta.z);
+                const int type = getBlock(next);
+                if (type == -1) waitingForChunk = true;
+                else if (type == Air && setBlock(next, Water)) flowingWater.push_back(next);
+            }
         }
-        if (setWater(right))
-        {
-            que.push(right);
-        }
-        if (setWater(front))
-        {
-            que.push(front);
-        }
-        if (setWater(back))
-        {
-            que.push(back);
-        }
-        if (que.empty())
-        {
-            iter = m_flowingWater.erase(iter);
-        }
-        else
-        {
-            iter ++;
-        }
+        if (waitingForChunk) flowingWater.push_back(cell);
     }
 }
 
-void World::addFlowWater(const glm::vec3 &global_pos)
+void World::updatePlanet(float seconds)
 {
-    std::queue<glm::vec3> queue;
-    queue.push(global_pos);
-    m_flowingWater.push_back(queue);
+    sunRotateAngle = std::fmod(sunRotateAngle + 2.5f * seconds, 360.0f);
 }
 
-bool World::setWater(const glm::vec3 &pos)
+glm::mat4 World::getSunModelMatrix() const
 {
-    int chunkX = floor(pos.x / CHUNK_X) * CHUNK_X;
-    int chunkZ = floor(pos.z / CHUNK_Z) * CHUNK_Z;
-    Chunk* chunk = getChunk(glm::vec3(chunkX, 0.0f, chunkZ));
-    if (chunk != nullptr)
-    {
-        int blockX = (int)floor(pos.x) % CHUNK_X;
-        int blockZ = (int)floor(pos.z) % CHUNK_Z;
-        int blockY = (int)pos.y;
-        if (blockX < 0)
-        {
-            blockX += CHUNK_X;
-        }
-        if (blockZ < 0)
-        {
-            blockZ += CHUNK_Z;
-        }
-        if (chunk->getBlockType(blockY, blockX, blockZ) == Air)
-        {
-            chunk->setBlock(blockY, blockX, blockZ, Water);
-            updateMeshes();
-            return true;
-        }
-    }
-    return false;
+    return glm::rotate(glm::mat4(1), glm::radians(sunRotateAngle), glm::vec3(1, 0, 0));
 }
 
-int World::getBlockFromPosition(const glm::vec3 &pos)
+glm::mat4 World::getMoonModelMatrix() const
 {
-    int chunkX = floor(pos.x / CHUNK_X) * CHUNK_X;
-    int chunkZ = floor(pos.z / CHUNK_Z) * CHUNK_Z;
-    Chunk* chunk = getChunk(glm::vec3(chunkX, 0.0f, chunkZ));
-    if (chunk != nullptr)
-    {
-        int blockX = (int)floor(pos.x) % CHUNK_X;
-        int blockZ = (int)floor(pos.z) % CHUNK_Z;
-        int blockY = (int)pos.y;
-        if (blockX < 0)
-        {
-            blockX += CHUNK_X;
-        }
-        if (blockZ < 0)
-        {
-            blockZ += CHUNK_Z;
-        }
-        return chunk->getBlockType(blockY, blockX, blockZ);
-    }
-    return -1;
+    return glm::rotate(glm::mat4(1), glm::radians(sunRotateAngle + 180), glm::vec3(1, 0, 0));
+}
+
+glm::vec3 World::getSunPosition() const { return glm::vec3(getSunModelMatrix()[2]) * -100.0f; }
+glm::vec3 World::getMoonPosition() const { return -getSunPosition(); }
+
+glm::vec3 World::getSkyColor() const
+{
+    return glm::vec3(0.5f, 0.8f, 1.0f) * (std::max(0.0f, getSunPosition().y) / 100.0f);
 }

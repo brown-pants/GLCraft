@@ -1,10 +1,14 @@
 #ifndef __WORLD_H__
 #define __WORLD_H__
+
 #include "Chunk.h"
-#include <list>
-#include <queue>
+#include <condition_variable>
+#include <deque>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <unordered_set>
 #include <glm/gtc/matrix_transform.hpp>
 
 class World
@@ -13,60 +17,90 @@ public:
     World();
     ~World();
 
-    void init(const glm::vec3& playerPos, float sunAngle, const std::vector<std::queue<glm::vec3>> &flowingWater);
+    void init(glm::vec3 playerPos, float sunAngle, std::deque<glm::ivec3> flowingWater);
+    void stream(const glm::vec3& position);
+    void stop();
+    bool ready() const;
 
-    void loadChunk(const glm::vec3 &position);
-    Chunk *getChunk(const glm::vec3 &position);
+    bool dig(glm::ivec3 cell);
+    bool put(glm::ivec3 cell, Block_Type type);
+    int getBlock(glm::ivec3 cell) const;
+    bool physicalTest(glm::vec3 pos, float height) const;
+    void updateFlowWater();
+    const std::deque<glm::ivec3>& getFlowingWater() const { return flowingWater; }
 
-    void updateRenderMeshes();
+    void updatePlanet(float seconds);
+    glm::mat4 getSunModelMatrix() const;
+    glm::mat4 getMoonModelMatrix() const;
+    glm::vec3 getSunPosition() const;
+    glm::vec3 getMoonPosition() const;
+    glm::vec3 getSkyColor() const;
+    float& sunAngle() { return sunRotateAngle; }
 
-    bool digTest(const glm::vec3& pos);
-    bool touchTest(const glm::vec3& pos);
-    bool putTest(const glm::vec3& pos, const glm::vec3& dir, Block_Type block_type);
-    bool physicalTest(const glm::vec3 pos, float height);
+    float meshMilliseconds() const { return lastMeshMs; }
+    float generationMilliseconds() const { return lastGenerationMs; }
+    float uploadMilliseconds() const { return uploadMs; }
+    std::size_t loadedChunks() const { return chunks.size(); }
+    std::size_t pendingWater() const { return flowingWater.size(); }
 
     static World* RunningWorld;
 
-    void updatePlanet();
-
-    inline glm::mat4 getSunModelMatrix() const { return glm::rotate(glm::mat4(1.0f), glm::radians(sunRotateAngle), glm::vec3(1.0f, 0.0f, 0.0f)); }
-    inline glm::mat4 getMoonModelMatrix() const { return glm::rotate(glm::mat4(1.0f), glm::radians(sunRotateAngle + 180.0f), glm::vec3(1.0f, 0.0f, 0.0f)); }
-
-    inline glm::vec3 getSunPosition() const { return glm::vec3(getSunModelMatrix() * glm::vec4(0.0f, 0.0f, -100.0f, 1.0f)); }
-    inline glm::vec3 getMoonPosition() const { return glm::vec3(getMoonModelMatrix() * glm::vec4(0.0f, 0.0f, -100.0f, 1.0f)); }
-
-    inline float &sunAngle() { return sunRotateAngle; }
-    inline const std::vector<std::queue<glm::vec3>> &getFlowingWater() const { return m_flowingWater; }
-
-    glm::vec3 getSkyColor() const;
-
-    void stop();
-
-    void updateFlowWater();
-    void addFlowWater(const glm::vec3 &global_pos);
-
-    int getBlockFromPosition(const glm::vec3 &pos);
-
 private:
-    void updateMeshes();
-    void update();
-    bool setWater(const glm::vec3 &pos);
+    struct Region
+    {
+        std::unique_ptr<Chunk> chunk;
+        std::uint64_t revision = 0;
+        std::uint64_t uploadedRevision = 0;
+        std::uint64_t meshJobRevision = 0;
+        bool meshing = false;
+    };
 
-    std::list<Chunk *> chunks;
-    std::list<Chunk *> edgeChunks;
+    struct Job
+    {
+        ChunkCoord coord;
+        std::uint64_t revision = 0;
+        Chunk::Edits edits;
+        std::unique_ptr<Chunk> chunk;
+        std::unique_ptr<Chunk::Borders> borders;
+    };
 
-    std::vector<float> block_vOffsets;
-    std::vector<glm::mat4> block_matrices;
-    std::vector<glm::mat4> water_matrices;
-    
-    std::thread* th_loadWorld;
-    std::mutex mtx;
+    struct Result
+    {
+        ChunkCoord coord;
+        std::uint64_t revision = 0;
+        std::unique_ptr<Chunk> chunk;
+        ChunkMesh mesh;
+        float elapsedMs = 0;
+    };
 
-    bool m_running;
-    bool isUpdateRenderMeshes;
+    bool setBlock(glm::ivec3 cell, Block_Type type);
+    void invalidate(ChunkCoord coord);
+    void invalidateNeighbors(ChunkCoord coord);
+    void refreshTargets(ChunkCoord center);
+    void applyResults();
+    void schedule();
+    void work();
 
-    float sunRotateAngle;
-    std::vector<std::queue<glm::vec3>> m_flowingWater;
+    std::unordered_map<ChunkCoord, Region, ChunkCoord::Hash> chunks;
+    std::unordered_set<ChunkCoord, ChunkCoord::Hash> generating;
+    std::unordered_set<ChunkCoord, ChunkCoord::Hash> dirty;
+    std::deque<ChunkCoord> loadTargets;
+    std::deque<ChunkCoord> unloadTargets;
+    std::optional<ChunkCoord> streamCenter;
+    ChunkCoord spawnCenter;
+    std::uint64_t nextRevision = 0;
+    std::size_t outstanding = 0;
+    float lastMeshMs = 0, lastGenerationMs = 0, uploadMs = 0;
+
+    std::thread worker;
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<Job> jobs;
+    std::deque<Result> results;
+    bool stopping = false;
+
+    float sunRotateAngle = 0;
+    std::deque<glm::ivec3> flowingWater;
 };
 
 #endif

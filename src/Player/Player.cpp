@@ -1,238 +1,151 @@
 #include "Player.h"
-#include "../Application/Application.h"
+#include "../Math/VoxelRay.h"
 #include "../World/World.h"
+#include <algorithm>
+#include <cmath>
 
-Player &Player::GetInstance()
+namespace {
+constexpr float horizontalScale = 100.0f;
+constexpr float verticalScale = 120.0f;
+constexpr float gravityScale = verticalScale * 60.0f;
+
+bool isWet(glm::vec3 sample)
 {
-    static Player __instance;
-    return __instance;
+    const glm::ivec3 cell(glm::floor(sample));
+    return sample.y < static_cast<float>(cell.y) + 0.8f && World::RunningWorld->getBlock(cell) == Water;
 }
 
-Player::Player()
+std::optional<VoxelHit> aimedBlock(const Camera& camera)
 {
+    auto& world = *World::RunningWorld;
+    const auto hit = traceVoxel(camera.position, camera.front, 10.0f, [&world](glm::ivec3 cell) {
+        const int type = world.getBlock(cell);
+        return type != Air && type != Water;
+    });
+    if (hit && world.getBlock(hit->cell) != -1) return hit;
+    return std::nullopt;
+}
 }
 
-void Player::init(const PlayerInfo &info)
+Player& Player::GetInstance()
 {
-    this->info = info;
-    updateCamera();
+    static Player instance;
+    return instance;
 }
 
-void Player::move(int dir)
-{
-    int front = 0;
-    int left = 0;
-    if(dir & 1)
-    {
-        front ++;
-    }
-    if((dir >> 1) & 1)
-    {
-        front --;
-    }
-    if((dir >> 2) & 1)
-    {
-        left ++;
-    }
-    if((dir >> 3) & 1)
-    {
-        left --;
-    }
+Player::Player() = default;
 
-    glm::vec3 front_dir = info.front;
+void Player::init(const PlayerInfo& initial)
+{
+    info = initial;
+    previousPosition = info.position;
+    setFront(info.front);
+    present(1);
+}
+
+void Player::move(int directions, float seconds)
+{
+    const int forward = !!(directions & Front) - !!(directions & Back);
+    const int left = !!(directions & Left) - !!(directions & Right);
+    if (forward == 0 && left == 0) return;
+    const glm::vec3 horizontal = glm::normalize(glm::vec3(info.front.x, 0.0f, info.front.z));
+    const glm::vec3 front = info.physical ? horizontal : info.front;
+    const glm::vec3 side = glm::cross(camera.up, horizontal);
+    const glm::vec3 direction = glm::normalize(front * static_cast<float>(forward) + side * static_cast<float>(left));
+    const glm::vec3 displacement = direction * (info.move_speed * horizontalScale * seconds);
     if (info.physical)
     {
-        front_dir.y = 0.0f;
-        front_dir = glm::normalize(front_dir);
+        moveAxis(0, displacement.x);
+        moveAxis(2, displacement.z);
     }
+    else info.position += displacement;
+}
 
-    glm::vec3 left_dir = glm::cross(camera.up, glm::vec3(info.front.x, 0.0f, info.front.z));
-    left_dir = glm::normalize(left_dir);
-    
-    float speed = info.move_speed * 100 / Application::GetFps();
-    if (speed >= 0.5f)
+bool Player::moveAxis(int axis, float distance)
+{
+    if (!distance) return true;
+    const int steps = std::max(1, static_cast<int>(std::ceil(std::abs(distance) / 0.25f)));
+    const float stride = distance / steps;
+    for (int i = 0; i < steps; ++i)
     {
-        speed = 0.4f;
-    }
-
-    float front_distance = front;
-    float left_distance = left;
-    if(front && left)
-    {
-        front_distance *= sqrt(2) / 2.0;
-        left_distance *= sqrt(2) / 2.0;
-    }
-    
-    glm::vec3 front_move = front_dir * speed * front_distance;
-    glm::vec3 left_move = left_dir * speed * left_distance;
-
-    if (info.physical)
-    {
-        glm::vec3 testPos;
-        // x test
-        testPos = info.position;
-        testPos.x += front_move.x + left_move.x;
-        if (!obstacleTest(testPos))
+        glm::vec3 test = info.position;
+        test[axis] += stride;
+        if (!obstacleTest(test))
         {
-            info.position.x += front_move.x + left_move.x;
+            info.position = test;
+            continue;
         }
-        // z test
-        testPos = info.position;
-        testPos.z += front_move.z + left_move.z;
-        if (!obstacleTest(testPos))
+        float low = 0, high = 1;
+        for (int iteration = 0; iteration < 6; ++iteration)
         {
-            info.position.z += front_move.z + left_move.z;
+            const float middle = (low + high) * 0.5f;
+            test[axis] = info.position[axis] + stride * middle;
+            if (obstacleTest(test)) high = middle;
+            else low = middle;
         }
+        info.position[axis] += stride * low;
+        return false;
+    }
+    return true;
+}
+
+void Player::simulate(int directions, bool jumpPressed, bool jumpHeld, float seconds)
+{
+    previousPosition = info.position;
+    move(directions, seconds);
+    if (!info.physical) return;
+
+    if (isSwim() && (!info.landing || isWet(info.position + glm::vec3(0, info.height - 0.2f, 0))))
+    {
+        info.dropSpeed = jumpHeld ? -0.05f * verticalScale : 0.05f * verticalScale;
     }
     else
     {
-        info.position += front_move;
-        info.position += left_move;
+        if (jumpPressed && (info.landing || info.multipleJump)) info.dropSpeed = info.jump * verticalScale;
+        info.dropSpeed = std::min(65.0f, info.dropSpeed + info.gravity * gravityScale * seconds);
     }
-    
-    updateCamera();
+
+    if (!moveAxis(1, -info.dropSpeed * seconds))
+    {
+        info.landing = info.dropSpeed >= 0;
+        info.dropSpeed = 0;
+    }
+    else info.landing = false;
 }
 
-void Player::setFront(const glm::vec3 &front)
+void Player::setFront(const glm::vec3& front)
 {
     info.front = front;
-    updateCamera();
+    camera.front = front;
+}
+
+void Player::present(float alpha)
+{
+    camera.position = glm::mix(previousPosition, info.position, alpha) + glm::vec3(0, info.height - 0.2f, 0);
 }
 
 void Player::dig()
 {
-    float stride = 0.01f;
-    float maxLength = 10.0f;
-    float curLength = 0.0f;
-    glm::vec3 pos = camera.position;
-    const glm::vec3 dir = camera.front * stride;
-    while (curLength <= maxLength)
-    {
-        pos += dir;
-        if (World::RunningWorld->digTest(pos))
-        {
-            break;
-        }
-        curLength += stride;
-    }
+    if (const auto hit = aimedBlock(camera)) World::RunningWorld->dig(hit->cell);
 }
 
-void Player::put(Block_Type block_type)
+void Player::put(Block_Type blockType)
 {
-    float stride = 0.01f;
-    float maxLength = 10.0f;
-    float curLength = 0.0f;
-    glm::vec3 pos = camera.position;
-    const glm::vec3 dir = camera.front * stride;
-    while (curLength <= maxLength)
-    {
-        pos += dir;
-        if (World::RunningWorld->putTest(pos, dir, block_type))
-        {
-            break;
-        }
-        curLength += stride;
-    }
+    const auto hit = aimedBlock(camera);
+    if (hit && hit->previous) World::RunningWorld->put(*hit->previous, blockType);
 }
 
-void Player::jump()
+bool Player::obstacleTest(const glm::vec3& position) const
 {
-    info.dropSpeed = info.jump;
+    constexpr float epsilon = 0.00001f;
+    const float width = info.width - epsilon;
+    const float height = info.height - epsilon;
+    auto& world = *World::RunningWorld;
+    return world.physicalTest(position + glm::vec3(width, 0, width), height) ||
+           world.physicalTest(position + glm::vec3(width, 0, -width), height) ||
+           world.physicalTest(position + glm::vec3(-width, 0, width), height) ||
+           world.physicalTest(position + glm::vec3(-width, 0, -width), height);
 }
 
-void Player::updateCamera()
-{
-    camera.front = info.front;
-    camera.position = glm::vec3(info.position.x, info.position.y + info.height - 0.2f, info.position.z);
-}
-
-void Player::physical()
-{
-    if (!info.physical)
-    {
-        return;
-    }
-
-    float dropSpeed = info.dropSpeed * 120 / Application::GetFps();
-    if (dropSpeed >= 1.0f)
-    {
-        dropSpeed = 0.9f;
-    }
-
-    glm::vec3 testPos = info.position;
-    testPos.y -= dropSpeed;
-    
-    if (obstacleTest(testPos))
-    {
-        if (info.dropSpeed >= 0.0f)
-        {
-            info.landing = true;
-        }
-        info.dropSpeed = info.gravity;
-    }
-    else
-    {
-        info.landing = false;
-        info.position = testPos;
-        info.dropSpeed += info.gravity;
-        updateCamera();
-    }
-
-    if (info.dropSpeed >= 10000.0f)
-    {
-        info.dropSpeed = 10000.0f;
-    }
-}
-
-bool Player::obstacleTest(const glm::vec3 &testPos)
-{
-    return
-    World::RunningWorld->physicalTest(testPos + glm::vec3(info.width, 0, info.width), info.height) ||
-    World::RunningWorld->physicalTest(testPos + glm::vec3(info.width, 0, -info.width), info.height) ||
-    World::RunningWorld->physicalTest(testPos + glm::vec3(-info.width, 0, info.width), info.height) ||
-    World::RunningWorld->physicalTest(testPos + glm::vec3(-info.width, 0, -info.width), info.height);
-}
-
-bool Player::isDive()
-{
-    if (camera.position.y > SEA_HORIZON + 1)
-    {
-        return false;
-    }
-    
-    for (int y = info.position.y; y <= SEA_HORIZON; y ++)
-    {
-        int type = World::RunningWorld->getBlockFromPosition(glm::vec3(info.position.x, y, info.position.z));
-        if (type == Water)
-        {
-            return true;
-        }
-        else if (type != Air)
-        {
-            return false;
-        }
-    }
-    return false;
-}
-
-bool Player::isSwim()
-{
-    if (info.position.y + info.height / 2 > SEA_HORIZON + 1)
-    {
-        return false;
-    }
-    
-    for (int y = info.position.y; y <= SEA_HORIZON; y ++)
-    {
-        int type = World::RunningWorld->getBlockFromPosition(glm::vec3(info.position.x, y, info.position.z));
-        if (type == Water)
-        {
-            return true;
-        }
-        else if (type != Air)
-        {
-            return false;
-        }
-    }
-    return false;
-}
+bool Player::isDive() const { return isWet(camera.position); }
+bool Player::isSwim() const { return isWet(info.position + glm::vec3(0, info.height * 0.5f, 0)); }

@@ -11,7 +11,10 @@ target_link_libraries(imgui PRIVATE glfw)
 
 #link opengl
 if(WIN32)
-    target_link_libraries(imgui PRIVATE opengl32.lib)
+    target_link_libraries(imgui PRIVATE opengl32)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_definitions(imgui PRIVATE IMGUI_DISABLE_SSE)
+    endif()
 elseif(UNIX)
     target_link_libraries(imgui PRIVATE libGL.so)
 else()

@@ -1,8 +1,8 @@
 #include "GLShader.h"
 
-GLShader::GLShader() : GLObject() 
+GLShader::GLShader() : GLObject()
 {
-    
+
 }
 
 void GLShader::compile(const GLchar* vertexShaderSource, const GLchar* fragmentShaderSource)
@@ -31,85 +31,112 @@ void GLShader::compile(const GLchar* vertexShaderSource, const GLchar* fragmentS
 void GLShader::setBool(const std::string& name, bool value) const
 {
     bind();
-    glUniform1i(glGetUniformLocation(ID, name.c_str()), (int)value);
+    glUniform1i(uniformLocation(name), (int)value);
     unbind();
 }
 
 void GLShader::setInt(const std::string& name, int value) const
 {
     bind();
-    glUniform1i(glGetUniformLocation(ID, name.c_str()), value);
+    glUniform1i(uniformLocation(name), value);
     unbind();
 }
 
 void GLShader::setFloat(const std::string& name, float value) const
 {
     bind();
-    glUniform1f(glGetUniformLocation(ID, name.c_str()), value);
+    glUniform1f(uniformLocation(name), value);
     unbind();
 }
 
 void GLShader::setVec2(const std::string& name, const glm::vec2& value) const
 {
     bind();
-    glUniform2fv(glGetUniformLocation(ID, name.c_str()), 1, &value[0]);
+    glUniform2fv(uniformLocation(name), 1, &value[0]);
     unbind();
 }
 
 void GLShader::setVec2(const std::string& name, float x, float y) const
 {
     bind();
-    glUniform2f(glGetUniformLocation(ID, name.c_str()), x, y);
+    glUniform2f(uniformLocation(name), x, y);
     unbind();
 }
 
 void GLShader::setVec3(const std::string& name, const glm::vec3& value) const
 {
     bind();
-    glUniform3fv(glGetUniformLocation(ID, name.c_str()), 1, &value[0]);
+    glUniform3fv(uniformLocation(name), 1, &value[0]);
     unbind();
 }
 
 void GLShader::setVec3(const std::string& name, float x, float y, float z) const
 {
     bind();
-    glUniform3f(glGetUniformLocation(ID, name.c_str()), x, y, z);
+    glUniform3f(uniformLocation(name), x, y, z);
     unbind();
 }
 
 void GLShader::setVec4(const std::string& name, const glm::vec4& value) const
 {
     bind();
-    glUniform4fv(glGetUniformLocation(ID, name.c_str()), 1, &value[0]);
+    glUniform4fv(uniformLocation(name), 1, &value[0]);
     unbind();
 }
 
 void GLShader::setVec4(const std::string& name, float x, float y, float z, float w) const
 {
     bind();
-    glUniform4f(glGetUniformLocation(ID, name.c_str()), x, y, z, w);
+    glUniform4f(uniformLocation(name), x, y, z, w);
     unbind();
 }
 
 void GLShader::setMat2(const std::string& name, const glm::mat2& mat) const
 {
     bind();
-    glUniformMatrix2fv(glGetUniformLocation(ID, name.c_str()), 1, GL_FALSE, &mat[0][0]);
+    glUniformMatrix2fv(uniformLocation(name), 1, GL_FALSE, &mat[0][0]);
     unbind();
 }
 
 void GLShader::setMat3(const std::string& name, const glm::mat3& mat) const
 {
     bind();
-    glUniformMatrix3fv(glGetUniformLocation(ID, name.c_str()), 1, GL_FALSE, &mat[0][0]);
+    glUniformMatrix3fv(uniformLocation(name), 1, GL_FALSE, &mat[0][0]);
     unbind();
 }
 
 void GLShader::setMat4(const std::string& name, const glm::mat4& mat) const
 {
     bind();
-    glUniformMatrix4fv(glGetUniformLocation(ID, name.c_str()), 1, GL_FALSE, &mat[0][0]);
+    glUniformMatrix4fv(uniformLocation(name), 1, GL_FALSE, &mat[0][0]);
     unbind();
+}
+
+GLint GLShader::uniformLocation(const std::string& name) const
+{
+    const auto entry = uniforms.try_emplace(name, -1);
+    if (entry.second) entry.first->second = glGetUniformLocation(ID, name.c_str());
+    return entry.first->second;
+}
+
+void GLShader::setBoundInt(const std::string& name, int value) const
+{
+    glUniform1i(uniformLocation(name), value);
+}
+
+void GLShader::setBoundFloat(const std::string& name, float value) const
+{
+    glUniform1f(uniformLocation(name), value);
+}
+
+void GLShader::setBoundVec3(const std::string& name, const glm::vec3& value) const
+{
+    glUniform3fv(uniformLocation(name), 1, &value[0]);
+}
+
+void GLShader::setBoundMat4(const std::string& name, const glm::mat4& value) const
+{
+    glUniformMatrix4fv(uniformLocation(name), 1, GL_FALSE, &value[0][0]);
 }
 
 void GLShader::bind() const
@@ -124,6 +151,7 @@ void GLShader::unbind() const
 
 void GLShader::create()
 {
+    uniforms.clear();
     ID = glCreateProgram();
 }
 

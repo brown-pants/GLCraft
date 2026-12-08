@@ -6,7 +6,7 @@
 class Controller
 {
 public:
-    static void KeyListen(GLFWwindow *window);
+    static int KeyListen(GLFWwindow *window);
     static void MouseMove(double x, double y);
     static void MousePress(int button, int action);
     static void WindowResize(int width, int height);

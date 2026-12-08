@@ -20,7 +20,7 @@ void GLBuffer::bind() const
 
 void GLBuffer::unbind() const
 {
-	glBindBuffer(target, ID);
+	glBindBuffer(target, 0);
 }
 
 void GLBuffer::create()
@@ -52,7 +52,7 @@ void GLFrameBuffer::setDepthMap(const GLDepthMap &depthMap)
 	this->unbind();
 }
 
-void GLFrameBuffer::GLFrameBuffer::bind() const
+void GLFrameBuffer::bind() const
 {
 	glBindFramebuffer(GL_FRAMEBUFFER, ID);
 }

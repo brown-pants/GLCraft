@@ -1,21 +1,27 @@
 #include "Window.h"
-#include <iostream>
+#include <stdexcept>
 
 Window::Window(int width, int height, const char* title)
 {
-    glfwInit();
+    if (!glfwInit()) throw std::runtime_error("Failed to initialize GLFW");
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
     m_window = glfwCreateWindow(width, height, title, NULL, NULL);
     if (m_window == NULL)
     {
-        std::cout << "Failed to create GLFW window" << std::endl;
         glfwTerminate();
+        throw std::runtime_error("Failed to create an OpenGL 3.3 window");
     }
     glfwMakeContextCurrent(m_window);
-    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
+    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress) || !GLAD_GL_VERSION_3_3)
     {
-        std::cout << "Failed to initialize GLAD" << std::endl;
+        glfwDestroyWindow(m_window);
+        glfwTerminate();
+        throw std::runtime_error("Failed to initialize OpenGL 3.3");
     }
-    
+    glfwSwapInterval(1);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glViewport(0, 0, width, height);

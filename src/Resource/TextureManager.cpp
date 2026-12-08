@@ -4,13 +4,13 @@
 #include <iostream>
 #include <sstream>
 
-TextureManager &TextureManager::GetInstance() 
+TextureManager &TextureManager::GetInstance()
 {
     static TextureManager __instance;
     return __instance;
 }
 
-TextureManager::TextureManager() 
+TextureManager::TextureManager()
 {
 }
 
@@ -31,7 +31,7 @@ void TextureManager::LoadTextures()
     uint8_t* CactusBlockTopImg = load_texture2d("./resources/textures/CactusBlockTop.png").data;
     uint8_t* CactusBlockSideImg = load_texture2d("./resources/textures/CactusBlockSide.png").data;
     uint8_t* CactusBlockBottomImg = load_texture2d("./resources/textures/CactusBlockBottom.png").data;
-    
+
     //set data in opengl texture
     const uint32_t tex2d_size = tex2d_pxsize * tex2d_pxsize * 4;    //16(px) * 16(px) * 4(rgba)
     uint8_t tex2d_data[16 * 16 * 4 * 13];    //16(px) * 16(px) * 4(rgba) * 13(count)
@@ -52,7 +52,7 @@ void TextureManager::LoadTextures()
 
     tex2d.create();
     tex2d.setData((GLubyte *)tex2d_data, tex2d_pxsize, tex2d_pxsize * tex2d_count, GL_TRUE);
-    
+
     //free images
     stbi_image_free(ClayBlockImg);
     stbi_image_free(GrassBlockSideImg);
@@ -79,7 +79,7 @@ void TextureManager::LoadTextures()
     tex_moon.create();
     tex_moon.setData((GLubyte*)moonTex.data, moonTex.width, moonTex.height, GL_TRUE);
     stbi_image_free(moonTex.data);
-    
+
     //loading texture
     TexData loadingTex = load_texture2d("./resources/textures/load.png");
     tex_loading.create();
@@ -88,6 +88,8 @@ void TextureManager::LoadTextures()
 
     //loading water map
     TexData waterTex = load_texture2d("./resources/textures/water_still.png");
+    if (waterTex.width > 0 && waterTex.height >= waterTex.width)
+        waterFrameCount = waterTex.height / waterTex.width;
     water_map.create();
     water_map.setData((GLubyte*)waterTex.data, waterTex.width, waterTex.height, GL_TRUE);
     stbi_image_free(waterTex.data);
@@ -95,8 +97,8 @@ void TextureManager::LoadTextures()
 
 TextureManager::TexData TextureManager::load_texture2d(const std::string &filename) const
 {
-    GLsizei width, height, nrChannels;
-    stbi_uc* data = stbi_load(filename.c_str(), &width, &height, &nrChannels, 0);
+    GLsizei width = 0, height = 0, nrChannels = 0;
+    stbi_uc* data = stbi_load(filename.c_str(), &width, &height, &nrChannels, STBI_rgb_alpha);
     if (!data)
     {
         std::cout << filename << " texture load fail" << std::endl;
